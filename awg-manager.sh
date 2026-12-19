@@ -6,20 +6,16 @@ export LC_ALL=C
 die() { echo "ERROR: $*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-awg-manager.sh -i -s HOST [-I OUTBOUND_INTERFACE] [-v 3.0|2.0]
+awg-manager.sh -i -s HOST [-I OUTBOUND_INTERFACE] [-v 3.0]
 awg-manager.sh -u USER [-c|-d|-L|-U] [-p|-q]
-awg-manager.sh --status | --migrate 3.0 [--dry-run] | --rollback
+awg-manager.sh --status
   -c create, -d delete, -L lock, -U unlock, -p print config, -q print QR
 HELP
 }
 
-action= output= user= endpoint= iface= version= dry=0
+action= output= user= endpoint= iface= version=
 case ${1:-} in
-    --status|--rollback) action=$1; shift ;;
-    --migrate)
-        [[ ${2:-} == 3.0 ]] || die 'Expected --migrate 3.0'
-        action=$1; shift 2
-        if [[ ${1:-} == --dry-run ]]; then dry=1; shift; fi ;;
+    --status) action=$1; shift ;;
     --help) usage; exit ;;
 esac
 while getopts ':icdpqhLUu:I:s:v:' opt; do
@@ -29,7 +25,7 @@ while getopts ':icdpqhLUu:I:s:v:' opt; do
         u) user=$OPTARG ;;
         I) iface=$OPTARG ;;
         s) endpoint=$OPTARG ;;
-        v) version=$OPTARG ;;
+        v) version=$OPTARG; [[ $version == 3.0 ]] || die 'Only AWG 3.0 is supported' ;;
         h) usage; exit ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -86,16 +82,12 @@ load_profile() {
             print k, $0
         }' "$file" > "$work/params" || die "Duplicate or empty parameter in $file"
     while read -r key val; do values[$key]=$val; done < "$work/params"
-    version=2.0
-    if [[ -n ${values[HeaderProtectionKey]:-} ]]; then
-        version=3.0
-        [[ ${values[HeaderProtectionKey]} =~ ^[A-Za-z0-9+/]{43}=$ ]] || die 'Invalid HeaderProtectionKey'
-        for key in S1 S2 S3 S4; do
-            val=${values[$key]:-}
-            [[ $val =~ ^[0-9]{1,5}$ ]] && ((10#$val >= 12 && 10#$val <= 65535)) ||
-                die "Invalid $key for header protection"
-        done
-    fi
+    [[ ${values[HeaderProtectionKey]:-} =~ ^[A-Za-z0-9+/]{43}=$ ]] || die 'Invalid HeaderProtectionKey'
+    for key in S1 S2 S3 S4; do
+        val=${values[$key]:-}
+        [[ $val =~ ^[0-9]{1,5}$ ]] && ((10#$val >= 12 && 10#$val <= 65535)) ||
+            die "Invalid $key for header protection"
+    done
 }
 
 render_params() {
@@ -118,9 +110,7 @@ generate_params() {
         start=$end
     done
     for key in S1 S2 S3 S4; do values[$key]=$((12 + RANDOM % 21)); done
-    if [[ $version == 3.0 ]]; then
-        values[HeaderProtectionKey]=$(awg genkey)
-    fi
+    values[HeaderProtectionKey]=$(awg genkey)
     generate_signature
     values[I1]=$AWG_I1
 }
@@ -210,10 +200,7 @@ verify_live() {
 }
 
 init_server() {
-    [[ ! -e $server && ! -d .pre-awg3 ]] || die 'Already initialized. Use --status or --migrate'
-    version=${version:-3.0}
-    [[ $version == 2.0 || $version == 3.0 ]] || die 'Unsupported version'
-    if [[ $version == 3.0 ]]; then require_awg3; fi
+    [[ ! -e $server ]] || die 'Already initialized. Use --status'
     [[ $endpoint =~ ^[a-zA-Z0-9._-]+$ || $endpoint =~ ^\[[a-fA-F0-9:]+\]$ ]] || die 'Invalid or missing host'
     if [[ -z $iface ]]; then
         iface=$(ip -4 route show default | awk '/ dev / && !found {for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); found=1;break}}')
@@ -227,7 +214,6 @@ init_server() {
     awg pubkey < keys/awg0/private.key > "$work/public"
     mv "$work/public" keys/awg0/public.key
     generate_params
-    local requested=$version
     cat > "$work/$server" <<EOF
 [Interface]
 Address = 10.10.10.1/24
@@ -238,7 +224,6 @@ PostDown = iptables -t nat -D POSTROUTING -o $iface -j MASQUERADE
 EOF
     render_params >> "$work/$server"
     load_profile "$work/$server"
-    [[ $version == "$requested" ]] || die "Missing header protection key"
     sysctl -w net.ipv4.ip_forward=1
     printf '%s\n' "$endpoint" > keys/.server
     mv "$work/$server" "$server"
@@ -247,15 +232,7 @@ EOF
         mv "$server" "$work/failed"
         die 'Startup failed. Check journalctl -u awg-quick@awg0 and installed AWG versions'
     fi
-    echo "Initialized AWG $version"
-}
-
-# Existing installs may have been started manually by awg-quick.
-restart_server() {
-    if ! systemctl is-active --quiet "$unit" && awg show awg0 >/dev/null 2>&1; then
-        awg-quick down awg0 || return 1
-    fi
-    systemctl restart "$unit" && verify_live
+    echo 'Initialized AWG 3.0'
 }
 
 sync_server() {
@@ -278,7 +255,6 @@ new_ip() {
 
 create_client() {
     local ip port
-    load_profile "$server"
     port=$(field ListenPort "$server")
     [[ $port =~ ^[0-9]+$ && -s keys/.server ]] || die 'Missing endpoint or port'
     ip=$(new_ip)
@@ -339,97 +315,17 @@ EOF
     fi
 }
 
-# Keep a snapshot only of the configs we modify. Refuse rollback after peer edits.
-backup=.pre-awg3
-manifest() { sha256sum "$server" keys/*/*.conf; }
-
-restore_configs() {
-    local file
-    for file in "$backup/$server" "$backup"/keys/*/*.conf; do
-        cp "$file" "$work/restore" || return 1
-        mv "$work/restore" "${file#*/}" || return 1
-    done
-}
-
-rollback() {
-    [[ -d $backup ]] || die 'No migration backup'
-    if [[ -f $backup/after ]]; then
-        manifest > "$work/current"
-        cmp -s "$backup/after" "$work/current" || die 'Configs changed since migration. Review backup manually'
-    fi
-    restore_configs && restart_server || die "Recovery failed. Backup retained at $backup"
-    mv "$backup" "$work/restored"
-    echo 'Restored pre-migration profiles'
-}
-
-migrate() {
-    require_awg3
-    load_profile "$server"
-    [[ $version == 2.0 ]] || die 'Already using header protection'
-    [[ ! -e $backup ]] || die 'Migration backup exists'
-    local file key val dir name
-    local files=("$server")
-    for dir in keys/*/; do
-        name=${dir%/}; name=${name#keys/}
-        [[ $name == awg0 ]] && continue
-        [[ ! -L ${dir%/} && -s $dir$name.conf && ! -L $dir$name.conf ]] || die "Incomplete client $name"
-        files+=("$dir$name.conf")
-    done
-    for key in S1 S2 S3 S4; do
-        val=${values[$key]:-}
-        [[ $val =~ ^[0-9]{1,5}$ ]] || die "Missing or invalid $key"
-        if ((10#$val < 12)); then values[$key]=12; fi
-    done
-    local -A original
-    for key in H1 H2 H3 H4; do original[$key]=${values[$key]:-}; done
-    values[HeaderProtectionKey]=$(awg genkey)
-    [[ -n ${values[HeaderProtectionKey]} ]] || die 'Failed to generate header protection key'
-    for file in "${files[@]}"; do
-        dir=$(dirname "$file")
-        mkdir -p "$work/before/$dir" "$work/next/$dir"
-        cp "$file" "$work/before/$file"
-        [[ -n $(field PrivateKey "$file") ]] || die "Missing private key in $file"
-        {
-            echo '[Interface]'
-            for key in S1 S2 S3 S4 HeaderProtectionKey; do
-                printf '%s = %s\n' "$key" "${values[$key]}"
-            done
-            awk '
-                /^[ \t]*\[/ {inside=(tolower($0) ~ /^[ \t]*\[interface\][ \t\r]*$/)}
-                inside && tolower($0) ~ /^[ \t]*(\[interface\]|(s[1-4]|headerprotectionkey)[ \t]*=)/ {next}
-                {print}' "$file"
-        } > "$work/next/$file"
-        load_profile "$work/next/$file"
-        for key in H1 H2 H3 H4; do
-            [[ ${values[$key]:-} == "${original[$key]}" ]] || die "Mismatched $key in $file"
-        done
-    done
-    awg-quick strip "$PWD/$work/next/$server" > "$work/check"
-    echo "AWG 3.0 migration requires reimporting $((${#files[@]} - 1)) client profiles"
-    if ((dry)); then return; fi
-    mv "$work/before" "$backup"
-    trap 'restore_configs && restart_server && mv "$backup" "$work/recovered" || echo "Check .pre-awg3 backup" >&2; rm -rf -- "$work"' EXIT
-    for file in "${files[@]}"; do mv "$work/next/$file" "$file"; done
-    restart_server || die 'Migration failed. Restoring previous configuration'
-    manifest > "$work/after"
-    mv "$work/after" "$backup/after"
-    trap 'rm -rf -- "$work"' EXIT
-    echo 'Migration complete. Export updated profiles with -u USER -p'
-}
-
+require_awg3
 if [[ $action == i ]]; then init_server; exit; fi
 [[ -s $server && -s keys/awg0/public.key ]] || die 'Initialize the server first'
-case $action in
-    --status)
-        load_profile "$server"
-        echo "Managed profile: AWG $version"
-        awg --version
-        amneziawg-go --version
-        verify_live || die 'Interface down or header protection mismatch'
-        exit ;;
-    --migrate) migrate; exit ;;
-    --rollback) rollback; exit ;;
-esac
+load_profile "$server"
+if [[ $action == --status ]]; then
+    echo 'Managed profile: AWG 3.0'
+    awg --version
+    amneziawg-go --version
+    verify_live || die 'Interface down or header protection mismatch'
+    exit
+fi
 valid_user "$user" || die 'Invalid or reserved user identifier'
 dir=keys/$user
 conf=$dir/$user.conf
@@ -440,6 +336,10 @@ if [[ $action == c && ! -e $dir ]]; then
     mv "$work/client" "$dir"
 fi
 [[ -s $conf ]] || die 'Missing client configuration'
+if [[ $action == U || -n $output ]]; then
+    client_key=$(field HeaderProtectionKey "$conf")
+    [[ $client_key == "${values[HeaderProtectionKey]}" ]] || die 'Client does not match the AWG 3.0 server'
+fi
 case $action in
     d) change_peer "$dir"; mv "$dir" "$work/deleted" ;;
     L|U) change_peer "$dir" ;;

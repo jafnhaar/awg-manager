@@ -21,11 +21,12 @@ esac
 if [[ $action == install && -e $home/awg-manager.sh ]]; then
     die 'Already installed. Use update'
 fi
+if [[ -f $home/awg0.conf ]] && ! grep -Eiq '^[[:space:]]*HeaderProtectionKey[[:space:]]*=[[:space:]]*[A-Za-z0-9+/]{43}=' "$home/awg0.conf"; then
+    die 'Existing profile is not a managed AWG 3.0 profile. No changes made'
+fi
 if [[ $action == rollback ]]; then
-    [[ -f $backup/complete && -f $backup$home/awg-manager.sh ]] || die 'No previous manager installation'
-    if [[ ! -f $backup/was-awg3 && -f $home/awg0.conf ]] && grep -iq '^[[:space:]]*HeaderProtectionKey' "$home/awg0.conf"; then
-        die 'Restore the legacy profile before downgrading binaries'
-    fi
+    [[ -f $backup/complete && -f $backup$home/awg-manager.sh && -f $backup/was-awg3 ]] ||
+        die 'No previous AWG 3.0 installation'
 fi
 
 work=$(mktemp -d)
@@ -118,7 +119,7 @@ for file in "${files[@]}"; do
         cp -p "$file" "$work/previous$file"
     fi
 done
-if [[ -f $home/awg0.conf ]] && grep -iq '^[[:space:]]*HeaderProtectionKey' "$home/awg0.conf"; then
+if [[ -f $home/awg0.conf ]]; then
     touch "$work/previous/was-awg3"
 fi
 touch "$work/previous/complete"
