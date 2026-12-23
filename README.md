@@ -34,6 +34,11 @@ Generated server and client profiles use `RandomTrailers = on` and the same
 random padding size (12–32 bytes) for S1 through S4. `DisableCookies = off`
 keeps handshake flood protection enabled.
 
+Each new client gets an `I1` template for a DNS A or AAAA query with a randomly
+selected domain. AWG generates the two-byte transaction ID when sending the
+packet. The template stays in the saved client profile across exports and
+lock/unlock operations. New server profiles omit `I1`.
+
 ## Usage
 
 ```bash

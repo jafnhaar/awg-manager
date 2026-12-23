@@ -63,7 +63,7 @@ field() {
         }' "$2"
 }
 
-params=(Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5
+params=(Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4
         HeaderProtectionKey RandomTrailers DisableCookies ContentPaddingAddition RekeyAfterTime RekeyTimeout
         RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts)
 declare -A values
@@ -118,84 +118,46 @@ generate_params() {
     values[RandomTrailers]=on
     values[DisableCookies]=off
     values[HeaderProtectionKey]=$(awg genkey)
-    generate_signature
-    values[I1]=$AWG_I1
 }
 
 generate_signature() {
-    local -a ADDR
-    local i part hex_char
-    local DOMAINS=(
-    "cloudflare.com" "ajax.googleapis.com" "cdn.jsdelivr.net" "fonts.gstatic.com"
-    "s3.amazonaws.com" "fastly.net" "akamai.net" "akamaized.net"
-    "googleapis.com" "gstatic.com" "googleusercontent.com"
-    "cloudfront.net" "azureedge.net" "windowsupdate.com"
+    local domains=(
+        "cloudflare.com" "ajax.googleapis.com" "cdn.jsdelivr.net" "fonts.gstatic.com"
+        "s3.amazonaws.com" "fastly.net" "akamai.net" "akamaized.net"
+        "googleapis.com" "gstatic.com" "googleusercontent.com"
+        "cloudfront.net" "azureedge.net" "windowsupdate.com"
 
-    "captive.apple.com" "time.apple.com" "connectivitycheck.gstatic.com"
-    "clients3.google.com" "msftconnecttest.com" "dns.msftncsi.com"
-    "ntp.ubuntu.com" "pool.ntp.org" "push.apple.com"
+        "captive.apple.com" "time.apple.com" "connectivitycheck.gstatic.com"
+        "clients3.google.com" "msftconnecttest.com" "dns.msftncsi.com"
+        "ntp.ubuntu.com" "pool.ntp.org" "push.apple.com"
 
-    "microsoft.com" "apple.com" "amazon.com" "google.com"
-    "facebook.com" "whatsapp.net" "office.com"
-    "icloud.com" "outlook.com" "live.com"
+        "microsoft.com" "apple.com" "amazon.com" "google.com"
+        "facebook.com" "whatsapp.net" "office.com"
+        "icloud.com" "outlook.com" "live.com"
 
-    "yandex.ru" "ya.ru" "mail.ru" "vk.com" "ok.ru"
-    "sberbank.ru" "gosuslugi.ru" "wildberries.ru"
-    "st.ozone.ru" "ir.ozone.ru" "p.ozon.ru"
-    "a.wb.ru" "basket-19.wbbasket.ru" "basket-38.wbbasket.ru"
-    "statcheker.yandex.ru" "static.dzeninfra.ru" "yastatic.net"
+        "yandex.ru" "ya.ru" "mail.ru" "vk.com" "ok.ru"
+        "sberbank.ru" "gosuslugi.ru" "wildberries.ru"
+        "st.ozone.ru" "ir.ozone.ru" "p.ozon.ru"
+        "a.wb.ru" "basket-19.wbbasket.ru" "basket-38.wbbasket.ru"
+        "statcheker.yandex.ru" "static.dzeninfra.ru" "yastatic.net"
 
-    "baidu.com" "qq.com" "wechat.com" "taobao.com"
-    "aljazeera.net" "binance.com"
-)
-
-    local RANDOM_DOMAIN=${DOMAINS[$RANDOM % ${#DOMAINS[@]}]}
-
-    # Random transaction ID (16 bits) created purely with bash math
-    local TRANS_ID=$(printf "%04x" $(( (RANDOM << 1) | (RANDOM & 1) )))
-
-    # DNS Response flags: 0x8180 (Standard response, recursion desired+available)
-    local DNS_FLAGS="8180"
-
-
-    local QNAME_HEX=""
-    local IFS='.'
-    read -ra ADDR <<< "$RANDOM_DOMAIN"
-    for part in "${ADDR[@]}"; do
-        local len_hex=$(printf "%02x" ${#part})
-        local str_hex=""
-        for (( i=0; i<${#part}; i++ )); do
-            printf -v hex_char "%02x" "'${part:$i:1}"
-            str_hex+="$hex_char"
+        "baidu.com" "qq.com" "wechat.com" "taobao.com"
+        "aljazeera.net" "binance.com"
+    )
+    local domain=${domains[RANDOM % ${#domains[@]}]}
+    local -a labels
+    local label i qname= qtype=0001
+    IFS=. read -ra labels <<< "$domain"
+    for label in "${labels[@]}"; do
+        printf -v qname '%s%02x' "$qname" "${#label}"
+        for ((i=0; i<${#label}; i++)); do
+            printf -v qname '%s%02x' "$qname" "'${label:i:1}"
         done
-        QNAME_HEX="${QNAME_HEX}${len_hex}${str_hex}"
     done
-    QNAME_HEX="${QNAME_HEX}00"
+    if ((RANDOM % 2)); then qtype=001c; fi
 
-    # Question section tail: QTYPE=A (0x0001), QCLASS=IN (0x0001)
-    local DNS_QTAIL="00010001"
-
-    # Answer section:
-    # Name pointer back to offset 12 (0xc00c)
-    local ANS_NAME="c00c"
-    # TYPE=A, CLASS=IN
-    local ANS_TYPE_CLASS="00010001"
-    # TTL: randomized between ~60s and ~3600s
-    local TTL_VAL=$(( (RANDOM % 3541) + 60 ))
-    local ANS_TTL=$(printf "%08x" $TTL_VAL)
-    # RDLENGTH=4
-    local ANS_RDLEN="0004"
-    # RDATA: random IPv4 (avoiding 0.x and 255.x)
-    local IP1=$(( (RANDOM % 223) + 1 ))
-    local IP2=$(( RANDOM % 256 ))
-    local IP3=$(( RANDOM % 256 ))
-    local IP4=$(( (RANDOM % 254) + 1 ))
-    local ANS_RDATA=$(printf "%02x%02x%02x%02x" $IP1 $IP2 $IP3 $IP4)
-
-    local DNS_ANSWER="${ANS_NAME}${ANS_TYPE_CLASS}${ANS_TTL}${ANS_RDLEN}${ANS_RDATA}"
-
-    # Export the final I1 variable
-    AWG_I1="<b 0x${TRANS_ID}${DNS_FLAGS}><r 2><b 0x00010001000000000000${QNAME_HEX}${DNS_QTAIL}${DNS_ANSWER}>"
+    # AWG supplies the two-byte transaction ID. One recursive IN query, no records.
+    printf 'I1 = <r 2><b 0x01000001000000000000%s00%s0001>\n' "$qname" "$qtype"
 }
 
 verify_live() {
@@ -295,6 +257,7 @@ Address = $ip
 DNS = 1.1.1.1, 1.0.0.1
 EOF
     render_params >> "$work/client/$user.conf"
+    generate_signature >> "$work/client/$user.conf"
     cat >> "$work/client/$user.conf" <<EOF
 
 [Peer]
