@@ -28,7 +28,7 @@ case $EVENT in
             curl -fsSL https://raw.githubusercontent.com/jafnhaar/awg-manager/master/init.sh |
                 bash -s -- install
         fi
-        "$AWG_MANAGER" -i -s "$SERVER_HOST" -v 3.0
+        "$AWG_MANAGER" -i -s "$SERVER_HOST"
         ;;
     CREATE)
         USER_CFG=$("$AWG_MANAGER" -u "$USER_ID" -c -p)

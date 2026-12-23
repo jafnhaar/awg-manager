@@ -1,9 +1,29 @@
 # awg-manager
 
-AmneziaWG manager allow initialize AmneziaWG server and manage users.
+This manager supports **AmneziaWG 3.1 only**. Both the server and clients
+must support AWG 3.1. The installer targets Debian or Ubuntu on AMD64 with systemd.
 
-You can start the AmneziaWG server with one command, and then create (and delete) users.
+## Quick start
 
+From a fresh checkout, run as root. Replace `vpn.example.org` with the public
+hostname or IP address of the server.
+
+```bash
+bash init.sh install
+cd /etc/amnezia/amneziawg
+./awg-manager.sh -i -s vpn.example.org
+./awg-manager.sh --status
+./awg-manager.sh -c -u alice -q
+```
+
+The installer pins amneziawg-go
+`v3.1.20261221` and amneziawg-tools `v3.1.20260812`. It does not migrate older profiles.
+
+Generated server and client profiles use `RandomTrailers = on` and the same
+random padding size (12–32 bytes) for S1 through S4. `DisableCookies = off`
+keeps handshake flood protection enabled.
+
+## Usage
 
 ```bash
 Usage: ./awg-manager.sh [<options>] [command [arg]]
@@ -18,74 +38,9 @@ Options:
  -u <user> : User identifier (uniq field for vpn account)
  -s <server> : Server host for user connection
  -I : Interface (default auto)
+ --status : Check the live server configuration
  -h : Usage
  ```
-
-## Quick start
-
-Run server (bare-metal or VPS) with Ubuntu 20.02, 22.02
-
-```
-sudo bash -c "$(curl -sL https://raw.githubusercontent.com/jafnhaar/awg-manager/master/init.sh)" @ install
-```
-Or
-
-## Build AmneziaWG and Install additional packages
-
-```bash
-apt update && apt upgrade -y
-apt install build-essential curl make git wget qrencode -y
-
-#install Golang
-mkdir -p /opt/go
-cd /opt/go
-wget https://go.dev/dl/go1.25.3.linux-amd64.tar.gz
-rm -rf /usr/local/go && tar -C /usr/local -xzf go1.25.3.linux-amd64.tar.gz
-echo "export PATH=$PATH:/usr/local/go/bin" >> /etc/profile
-source /etc/profile
-# if the go version does not show, then update the session
-
-#Install amnezia-go
-git clone https://github.com/amnezia-vpn/amneziawg-go.git /opt/amnezia-go
-cd /opt/amnezia-go
-make
-#copy to amneziawg-go
-cp /opt/amnezia-go/amneziawg-go /usr/bin/amneziawg-go
-
-#Install amnezia-tools
-git clone https://github.com/amnezia-vpn/amneziawg-tools.git /opt/amnezia-tools
-cd /opt/amnezia-tools/src
-make
-make install
-
-```
-
-## Usage awg-manager
-```
-./awg-manager.sh -u Username -c
-```
-
-## Usage amneziawg-go
-
-Simply run:
-```
-amneziawg-go awg0
-```
-This will create an interface and fork into the background. To remove the interface, use the usual ip link del wg0, or if your system does not support removing interfaces directly, you may instead remove the control socket via rm -f /var/run/amneziawg/wg0.sock, which will result in amneziawg-go shutting down.
-
-To run amneziawg-go without forking to the background, pass -f or --foreground:
-```
-amneziawg-go -f awg0
-```
-When an interface is running, you may use amnezia-wg-tools `awg-quick`  to configure it, as well as the usual ip(8) and ifconfig(8) commands.
-
-## Setup
-
- - Download this script [awg-manager.sh](https://raw.githubusercontent.com/bkeenke/awg-manager/master/awg-manager.sh) from GitHub
- - Initialize Annezia-WG server: `./awg-manager.sh -i -s YOUR_SERVER_IP`
- - Add your user: `./awg-manager.sh -c -u my_user -p > awg-client.conf`
- - Install AmneziaVPN on the client
- - Start client with config `awg-client.conf`
 
 ## Tunnel addresses
 

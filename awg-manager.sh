@@ -6,33 +6,32 @@ export LC_ALL=C
 die() { echo "ERROR: $*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-awg-manager.sh -i -s HOST [-I OUTBOUND_INTERFACE] [-v 3.0]
+awg-manager.sh -i -s HOST [-I OUTBOUND_INTERFACE]
 awg-manager.sh -u USER [-c|-d|-L|-U] [-p|-q]
 awg-manager.sh --status
   -c create, -d delete, -L lock, -U unlock, -p print config, -q print QR
 HELP
 }
 
-action= output= user= endpoint= iface= version=
+action= output= user= endpoint= iface=
 case ${1:-} in
     --status) action=$1; shift ;;
     --help) usage; exit ;;
 esac
-while getopts ':icdpqhLUu:I:s:v:' opt; do
+while getopts ':icdpqhLUu:I:s:' opt; do
     case $opt in
         i|c|d|L|U) [[ -z $action ]] || die 'Choose one action'; action=$opt ;;
         p|q) [[ -z $output ]] || die 'Choose one export format'; output=$opt ;;
         u) user=$OPTARG ;;
         I) iface=$OPTARG ;;
         s) endpoint=$OPTARG ;;
-        v) version=$OPTARG; [[ $version == 3.0 ]] || die 'Only AWG 3.0 is supported' ;;
         h) usage; exit ;;
         *) usage >&2; exit 2 ;;
     esac
 done
 shift "$((OPTIND-1))"
 [[ $# == 0 && -n $action$output ]] || { usage >&2; exit 2; }
-[[ $action == i || -z $version$endpoint$iface ]] || die 'Use -v/-s/-I with -i'
+[[ $action == i || -z $endpoint$iface ]] || die 'Use -s/-I with -i'
 [[ -z $output || -z $action || $action == c ]] || die 'Invalid export combination'
 
 cd "${AWG_DIR:-/etc/amnezia/amneziawg}"
@@ -44,9 +43,10 @@ server=awg0.conf
 unit=awg-quick@awg0
 shopt -s nullglob
 valid_user() { [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.@+-]*$ && $1 != awg0 ]]; }
-require_awg3() {
-    awg --version | grep -Eq 'amneziawg-tools v3\.' ||
-        die 'Install AWG 3.x tools with init.sh update first'
+require_awg31() {
+    awg --version | grep -Eq '^amneziawg-tools v3\.1([. ]|$)' &&
+        amneziawg-go --version | grep -Eq '^amneziawg-go v3\.1([. ]|$)' ||
+        die 'AWG 3.1 tools and daemon are required'
 }
 
 # Read only the interface section. Never evaluate config values as shell code.
@@ -64,7 +64,7 @@ field() {
 }
 
 params=(Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5
-        HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout
+        HeaderProtectionKey RandomTrailers DisableCookies ContentPaddingAddition RekeyAfterTime RekeyTimeout
         RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts)
 declare -A values
 load_profile() {
@@ -83,6 +83,9 @@ load_profile() {
         }' "$file" > "$work/params" || die "Duplicate or empty parameter in $file"
     while read -r key val; do values[$key]=$val; done < "$work/params"
     [[ ${values[HeaderProtectionKey]:-} =~ ^[A-Za-z0-9+/]{43}=$ ]] || die 'Invalid HeaderProtectionKey'
+    for key in RandomTrailers DisableCookies; do
+        [[ ${values[$key]:-} =~ ^(on|off)$ ]] || die "Missing or invalid AWG 3.1 parameter: $key"
+    done
     for key in S1 S2 S3 S4; do
         val=${values[$key]:-}
         [[ $val =~ ^[0-9]{1,5}$ ]] && ((10#$val >= 12 && 10#$val <= 65535)) ||
@@ -109,7 +112,11 @@ generate_params() {
         values[$key]=$start-$end
         start=$end
     done
-    for key in S1 S2 S3 S4; do values[$key]=$((12 + RANDOM % 21)); done
+    # Random trailers work best with the same padding for every packet type.
+    local padding=$((12 + RANDOM % 21))
+    for key in S1 S2 S3 S4; do values[$key]=$padding; done
+    values[RandomTrailers]=on
+    values[DisableCookies]=off
     values[HeaderProtectionKey]=$(awg genkey)
     generate_signature
     values[I1]=$AWG_I1
@@ -192,11 +199,12 @@ generate_signature() {
 }
 
 verify_live() {
-    local expected actual
+    local key actual
     awg showconf awg0 > "$work/live" || return 1
-    expected=$(field HeaderProtectionKey "$server") || return 1
-    actual=$(field HeaderProtectionKey "$work/live") || return 1
-    [[ $expected == "$actual" ]]
+    for key in HeaderProtectionKey RandomTrailers DisableCookies; do
+        actual=$(field "$key" "$work/live") || return 1
+        [[ ${values[$key]} == "$actual" ]] || return 1
+    done
 }
 
 init_server() {
@@ -232,7 +240,7 @@ EOF
         mv "$server" "$work/failed"
         die 'Startup failed. Check journalctl -u awg-quick@awg0 and installed AWG versions'
     fi
-    echo 'Initialized AWG 3.0'
+    echo 'Initialized AWG 3.1'
 }
 
 sync_server() {
@@ -334,15 +342,15 @@ EOF
     fi
 }
 
-require_awg3
+require_awg31
 if [[ $action == i ]]; then init_server; exit; fi
 [[ -s $server && -s keys/awg0/public.key ]] || die 'Initialize the server first'
 load_profile "$server"
 if [[ $action == --status ]]; then
-    echo 'Managed profile: AWG 3.0'
+    echo 'Managed profile: AWG 3.1'
     awg --version
     amneziawg-go --version
-    verify_live || die 'Interface down or header protection mismatch'
+    verify_live || die 'Interface down or AWG 3.1 settings mismatch'
     exit
 fi
 valid_user "$user" || die 'Invalid or reserved user identifier'
@@ -357,8 +365,10 @@ if [[ $action == c && ! -e $dir ]]; then
 fi
 [[ -s $conf ]] || die 'Missing client configuration'
 if [[ $action == U || -n $output ]]; then
-    client_key=$(field HeaderProtectionKey "$conf")
-    [[ $client_key == "${values[HeaderProtectionKey]}" ]] || die 'Client does not match the AWG 3.0 server'
+    for key in HeaderProtectionKey RandomTrailers; do
+        client_value=$(field "$key" "$conf")
+        [[ $client_value == "${values[$key]}" ]] || die "Client $key does not match the AWG 3.1 server"
+    done
 fi
 case $action in
     d) change_peer "$dir"; mv "$dir" "$work/deleted" ;;
