@@ -5,11 +5,22 @@ must support AWG 3.1. The installer targets Debian or Ubuntu on AMD64 with syste
 
 ## Quick start
 
-From a fresh checkout, run as root. Replace `vpn.example.org` with the public
-hostname or IP address of the server.
+Install directly from GitHub without cloning the repository.
 
 ```bash
-bash init.sh install
+curl -fsSL https://raw.githubusercontent.com/jafnhaar/awg-manager/master/init.sh | sudo bash -s -- install
+```
+
+Alternatively, install from a local checkout.
+
+```bash
+sudo bash init.sh install
+```
+
+After either installation, run the following as root. Replace `vpn.example.org`
+with the public hostname or IP address of the server.
+
+```bash
 cd /etc/amnezia/amneziawg
 ./awg-manager.sh -i -s vpn.example.org
 ./awg-manager.sh --status
