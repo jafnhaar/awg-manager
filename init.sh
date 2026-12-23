@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-release=v3.0.20260805
+daemon_release=v3.1.20261221
+tools_release=v3.1.20260812
 home=/etc/amnezia/amneziawg
 unit=awg-quick@awg0
 backup=/var/backups/awg-manager
@@ -21,12 +22,17 @@ esac
 if [[ $action == install && -e $home/awg-manager.sh ]]; then
     die 'Already installed. Use update'
 fi
-if [[ -f $home/awg0.conf ]] && ! grep -Eiq '^[[:space:]]*HeaderProtectionKey[[:space:]]*=[[:space:]]*[A-Za-z0-9+/]{43}=' "$home/awg0.conf"; then
-    die 'Existing profile is not a managed AWG 3.0 profile. No changes made'
+if [[ -f $home/awg0.conf ]]; then
+    grep -Eq '^[[:space:]]*HeaderProtectionKey[[:space:]]*=[[:space:]]*[A-Za-z0-9+/]{43}=' "$home/awg0.conf" ||
+        die 'Invalid managed header protection key'
+    for key in RandomTrailers DisableCookies; do
+        grep -Eq "^[[:space:]]*$key[[:space:]]*=[[:space:]]*(on|off)[[:space:]]*(#.*)?$" "$home/awg0.conf" ||
+            die "Expected a managed AWG 3.1 profile with $key"
+    done
 fi
 if [[ $action == rollback ]]; then
-    [[ -f $backup/complete && -f $backup$home/awg-manager.sh && -f $backup/was-awg3 ]] ||
-        die 'No previous AWG 3.0 installation'
+    [[ -f $backup/complete && -f $backup$home/awg-manager.sh && -f $backup/was-awg31 ]] ||
+        die 'No previous AWG 3.1 installation'
 fi
 
 work=$(mktemp -d)
@@ -53,29 +59,29 @@ build() {
             -o "$stage$home/awg-manager.sh"
     fi
     bash -n "$stage$home/awg-manager.sh"
-    grep -q 'HeaderProtectionKey' "$stage$home/awg-manager.sh" || die 'Manager lacks AWG 3.0 support'
+    grep -q 'RandomTrailers' "$stage$home/awg-manager.sh" || die 'Manager lacks AWG 3.1 support'
     chmod 700 "$stage$home/awg-manager.sh"
     cd "$work"
     fetch https://go.dev/dl/go1.27.5.linux-amd64.tar.gz go.tar.gz \
         174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
     tar -xzf go.tar.gz
-    fetch "https://codeload.github.com/amnezia-vpn/amneziawg-go/tar.gz/refs/tags/$release" daemon.tar.gz \
-        c3cff49b71955228017f0b939d8ec9aaa5a9b16ae95749a0f5f6b8cf27a19d47
-    fetch "https://codeload.github.com/amnezia-vpn/amneziawg-tools/tar.gz/refs/tags/$release" tools.tar.gz \
-        ac0966e4cab36bf40c7a621d269c47d94bd153b3fc3f205b371dd0f21d54f36d
+    fetch "https://codeload.github.com/amnezia-vpn/amneziawg-go/tar.gz/refs/tags/$daemon_release" daemon.tar.gz \
+        f1cb0948926af76ba7883899d36dc43bb263e5ee37660b25e6270b2fc1a2bfed
+    fetch "https://codeload.github.com/amnezia-vpn/amneziawg-tools/tar.gz/refs/tags/$tools_release" tools.tar.gz \
+        dbd8ce0748d835d18f30bb76720246b7bfc80bd09cd17c379b1c59f683a18493
     tar -xzf daemon.tar.gz
     tar -xzf tools.tar.gz
-    cd "amneziawg-go-${release#v}"
-    printf 'package main\nconst Version = "%s"\n' "$release" > version.go
+    cd "amneziawg-go-${daemon_release#v}"
+    printf 'package main\nconst Version = "%s"\n' "$daemon_release" > version.go
     GOTOOLCHAIN=local "$work/go/bin/go" build -mod=readonly -o "$stage/usr/bin/amneziawg-go" .
     chmod 755 "$stage/usr/bin/amneziawg-go"
-    cd "$work/amneziawg-tools-${release#v}/src"
+    cd "$work/amneziawg-tools-${tools_release#v}/src"
     make
     make install DESTDIR="$stage" WITH_WGQUICK=yes WITH_SYSTEMDUNITS=yes \
         SYSTEMDUNITDIR=/usr/lib/systemd/system
     printf 'net.ipv4.ip_forward=1\n' > "$stage/etc/sysctl.d/90-awg-manager.conf"
-    "$stage/usr/bin/awg" --version | grep -F "$release"
-    "$stage/usr/bin/amneziawg-go" --version | grep -F "$release"
+    "$stage/usr/bin/awg" --version | grep -F "$tools_release"
+    "$stage/usr/bin/amneziawg-go" --version | grep -F "$daemon_release"
 }
 
 if [[ $action != rollback ]]; then build; fi
@@ -120,7 +126,7 @@ for file in "${files[@]}"; do
     fi
 done
 if [[ -f $home/awg0.conf ]]; then
-    touch "$work/previous/was-awg3"
+    touch "$work/previous/was-awg31"
 fi
 touch "$work/previous/complete"
 if [[ -d $backup ]]; then mv "$backup" "$work/older"; fi
@@ -137,4 +143,4 @@ if ((running)); then
     awg show awg0 >/dev/null
 fi
 trap 'rm -rf -- "$work"' EXIT
-echo "Installed $release. Existing profiles are unchanged."
+echo "Installed amneziawg-go $daemon_release and amneziawg-tools $tools_release. Existing profiles are unchanged."
