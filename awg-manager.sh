@@ -216,7 +216,7 @@ init_server() {
     generate_params
     cat > "$work/$server" <<EOF
 [Interface]
-Address = 10.10.10.1/24
+Address = 10.$((RANDOM % 256)).$((RANDOM % 256)).1/24
 ListenPort = $((10000 + ((RANDOM << 15 | RANDOM) % 55000)))
 PrivateKey = $(<keys/awg0/private.key)
 PostUp = iptables -t nat -A POSTROUTING -o $iface -j MASQUERADE
@@ -240,17 +240,35 @@ sync_server() {
         awg syncconf awg0 "$work/stripped" && verify_live
 }
 
+# Managed servers use .1 on a /24, including legacy 10.10.10.1/24.
+load_subnet() {
+    local address octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+    address=$(field Address "$server")
+    [[ $address =~ ^10\.$octet\.$octet\.1/24$ ]] || die 'Invalid server address'
+    subnet=${address%.1/24}
+}
+
 new_ip() {
     local files=(keys/*/*.conf) i
-    awk '/^[ \t]*(Address|AllowedIPs)[ \t]*=/ {sub(/^.*=[ \t]*/, ""); sub(/\/.*/, "");print}' \
-        "$server" "${files[@]}" > "$work/ips"
+    local -a free=()
+    local -A used=()
+    local ip
+    # Saved client addresses stay reserved while the peer is locked.
+    awk '/^[ \t]*(Address|AllowedIPs)[ \t]*=/ {
+        sub(/#.*/, ""); sub(/^[^=]*=/, ""); gsub(/[ \t\r]/, "")
+        n=split($0, ips, ",")
+        for (i=1; i<=n; i++) {
+            sub(/\/.*/, "", ips[i])
+            if (length(ips[i])) print ips[i]
+        }
+    }' "$server" "${files[@]}" > "$work/ips" || die 'Cannot read assigned addresses'
+    while read -r ip; do used[$ip]=1; done < "$work/ips"
     for ((i=2; i<=254; i++)); do
-        if ! grep -Fxq "10.10.10.$i" "$work/ips"; then
-            echo "10.10.10.$i/32"
-            return
-        fi
+        ip=$subnet.$i
+        if [[ ! ${used[$ip]:-} ]]; then free+=("$ip"); fi
     done
-    die 'No free addresses'
+    ((${#free[@]})) || die 'No free addresses'
+    echo "${free[RANDOM % ${#free[@]}]}/32"
 }
 
 create_client() {
@@ -289,7 +307,8 @@ change_peer() {
             die 'Peer already present'
         fi
         ip=$(field Address "$dir/$user.conf")
-        [[ $ip =~ ^10\.10\.10\.[0-9]+/32$ && -s $dir/public.key && -s $dir/psk.key ]] || die 'Invalid peer files'
+        [[ $ip =~ ^"${subnet}."([2-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])/32$ &&
+            -s $dir/public.key && -s $dir/psk.key ]] || die 'Invalid peer files'
         cp "$server" "$work/new"
         cat >> "$work/new" <<EOF
 
@@ -330,6 +349,7 @@ valid_user "$user" || die 'Invalid or reserved user identifier'
 dir=keys/$user
 conf=$dir/$user.conf
 [[ ! -L $dir && ! -L $conf ]] || die 'Unexpected symlink'
+if [[ $action == c || $action == U ]]; then load_subnet; fi
 if [[ $action == c && ! -e $dir ]]; then
     create_client
     change_peer "$work/client"

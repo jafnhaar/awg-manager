@@ -86,3 +86,11 @@ When an interface is running, you may use amnezia-wg-tools `awg-quick`  to confi
  - Add your user: `./awg-manager.sh -c -u my_user -p > awg-client.conf`
  - Install AmneziaVPN on the client
  - Start client with config `awg-client.conf`
+
+## Tunnel addresses
+
+Initialization picks a random /24 within 10.0.0.0/8 and assigns .1 to the server.
+Check the chosen subnet for overlap with local routes. Each new client gets a
+random free /32 from .2 through .254. Locking a client reserves its address.
+Deleting it frees the address. Existing servers keep their original subnet,
+including 10.10.10.0/24.
