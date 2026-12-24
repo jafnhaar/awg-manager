@@ -2,6 +2,7 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C
+readonly default_mtu=1280
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 usage() {
@@ -187,6 +188,7 @@ init_server() {
     cat > "$work/$server" <<EOF
 [Interface]
 Address = 10.$((RANDOM % 256)).$((RANDOM % 256)).1/24
+MTU = $default_mtu
 ListenPort = $((10000 + ((RANDOM << 15 | RANDOM) % 55000)))
 PrivateKey = $(<keys/awg0/private.key)
 PostUp = iptables -t nat -A POSTROUTING -o $iface -j MASQUERADE
@@ -255,6 +257,7 @@ create_client() {
 [Interface]
 PrivateKey = $(<"$work/client/private.key")
 Address = $ip
+MTU = $default_mtu
 DNS = 1.1.1.1, 1.0.0.1
 EOF
     render_params >> "$work/client/$user.conf"

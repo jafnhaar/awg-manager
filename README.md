@@ -30,6 +30,8 @@ cd /etc/amnezia/amneziawg
 The installer pins amneziawg-go
 `v3.1.20261221` and amneziawg-tools `v3.1.20260812`. It does not migrate older profiles.
 
+New server and client profiles default to `MTU = 1280`. Existing profiles keep their settings.
+
 Generated server and client profiles use `RandomTrailers = on` and the same
 random padding size (12–32 bytes) for S1 through S4. `DisableCookies = off`
 keeps handshake flood protection enabled.
