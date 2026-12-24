@@ -55,6 +55,7 @@ Options:
  -q : Print user QR code
  -u <user> : User identifier (uniq field for vpn account)
  -s <server> : Server host for user connection
+ -n <subnet> : Private IPv4 /24 network (init only)
  -I : Interface (default auto)
  --status : Check the live server configuration
  -h : Usage
@@ -62,8 +63,16 @@ Options:
 
 ## Tunnel addresses
 
-Initialization picks a random /24 within 10.0.0.0/8 and assigns .1 to the server.
-Check the chosen subnet for overlap with local routes. Each new client gets the
+By default, initialization picks a random /24 within 10.0.0.0/8. To choose a
+subnet, pass its network address with `-n` when initializing the server.
+
+```bash
+./awg-manager.sh -i -s vpn.example.org -n 192.168.42.0/24
+```
+
+Use a /24 ending in `.0/24` within `10.0.0.0/8`, `172.16.0.0/12`, or
+`192.168.0.0/16`. Check for overlap with local routes before initializing.
+The server gets .1 and each new client gets the
 lowest available /32 from .2 through .254. Locking a client reserves its address.
 Deleting a client frees its address for reuse. Existing servers keep their original subnet,
 including 10.10.10.0/24.

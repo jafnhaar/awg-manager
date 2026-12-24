@@ -7,7 +7,8 @@ readonly default_mtu=1280
 die() { echo "ERROR: $*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-awg-manager.sh -i -s HOST [-I OUTBOUND_INTERFACE]
+awg-manager.sh -i -s HOST [-I OUTBOUND_INTERFACE] [-n SUBNET]
+  -n private IPv4 /24 network, e.g. 192.168.42.0/24 (default random within 10.0.0.0/8)
 awg-manager.sh -u USER [-c|-d|-L|-U] [-p|-q]
 awg-manager.sh --status
   -c create, -d delete, -L lock, -U unlock, -p print config, -q print QR
@@ -15,17 +16,19 @@ HELP
 }
 
 action= output= user= endpoint= iface=
+unset network
 case ${1:-} in
     --status) action=$1; shift ;;
     --help) usage; exit ;;
 esac
-while getopts ':icdpqhLUu:I:s:' opt; do
+while getopts ':icdpqhLUu:I:s:n:' opt; do
     case $opt in
         i|c|d|L|U) [[ -z $action ]] || die 'Choose one action'; action=$opt ;;
         p|q) [[ -z $output ]] || die 'Choose one export format'; output=$opt ;;
         u) user=$OPTARG ;;
         I) iface=$OPTARG ;;
         s) endpoint=$OPTARG ;;
+        n) network=$OPTARG ;;
         h) usage; exit ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -33,6 +36,7 @@ done
 shift "$((OPTIND-1))"
 [[ $# == 0 && -n $action$output ]] || { usage >&2; exit 2; }
 [[ $action == i || -z $endpoint$iface ]] || die 'Use -s/-I with -i'
+[[ $action == i || ! -v network ]] || die 'Use -n with -i'
 [[ -z $output || -z $action || $action == c ]] || die 'Invalid export combination'
 
 cd "${AWG_DIR:-/etc/amnezia/amneziawg}"
@@ -170,9 +174,21 @@ verify_live() {
     done
 }
 
+valid_subnet() {
+    local octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+    [[ $1 =~ ^(10\.$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.$octet$ ]]
+}
+
 init_server() {
     [[ ! -e $server ]] || die 'Already initialized. Use --status'
     [[ $endpoint =~ ^[a-zA-Z0-9._-]+$ || $endpoint =~ ^\[[a-fA-F0-9:]+\]$ ]] || die 'Invalid or missing host'
+    if [[ -v network ]]; then
+        subnet=${network%.0/24}
+        [[ $network == *.0/24 ]] && valid_subnet "$subnet" ||
+            die 'Expected a private IPv4 /24 network, e.g. 192.168.42.0/24'
+    else
+        subnet=10.$((RANDOM % 256)).$((RANDOM % 256))
+    fi
     if [[ -z $iface ]]; then
         iface=$(ip -4 route show default | awk '/ dev / && !found {for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); found=1;break}}')
     fi
@@ -187,7 +203,7 @@ init_server() {
     generate_params
     cat > "$work/$server" <<EOF
 [Interface]
-Address = 10.$((RANDOM % 256)).$((RANDOM % 256)).1/24
+Address = $subnet.1/24
 MTU = $default_mtu
 ListenPort = $((10000 + ((RANDOM << 15 | RANDOM) % 55000)))
 PrivateKey = $(<keys/awg0/private.key)
@@ -214,10 +230,10 @@ sync_server() {
 
 # Managed servers use .1 on a /24, including legacy 10.10.10.1/24.
 load_subnet() {
-    local address octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+    local address
     address=$(field Address "$server")
-    [[ $address =~ ^10\.$octet\.$octet\.1/24$ ]] || die 'Invalid server address'
     subnet=${address%.1/24}
+    [[ $address == *.1/24 ]] && valid_subnet "$subnet" || die 'Invalid server address'
 }
 
 new_ip() {
