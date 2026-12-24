@@ -220,7 +220,6 @@ load_subnet() {
 
 new_ip() {
     local files=(keys/*/*.conf) i
-    local -a free=()
     local -A used=()
     local ip
     # Saved client addresses stay reserved while the peer is locked.
@@ -235,10 +234,12 @@ new_ip() {
     while read -r ip; do used[$ip]=1; done < "$work/ips"
     for ((i=2; i<=254; i++)); do
         ip=$subnet.$i
-        if [[ ! ${used[$ip]:-} ]]; then free+=("$ip"); fi
+        if [[ ! ${used[$ip]:-} ]]; then
+            echo "$ip/32"
+            return 0
+        fi
     done
-    ((${#free[@]})) || die 'No free addresses'
-    echo "${free[RANDOM % ${#free[@]}]}/32"
+    die 'No free addresses'
 }
 
 create_client() {

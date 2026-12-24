@@ -61,7 +61,7 @@ Options:
 ## Tunnel addresses
 
 Initialization picks a random /24 within 10.0.0.0/8 and assigns .1 to the server.
-Check the chosen subnet for overlap with local routes. Each new client gets a
-random free /32 from .2 through .254. Locking a client reserves its address.
-Deleting it frees the address. Existing servers keep their original subnet,
+Check the chosen subnet for overlap with local routes. Each new client gets the
+lowest available /32 from .2 through .254. Locking a client reserves its address.
+Deleting a client frees its address for reuse. Existing servers keep their original subnet,
 including 10.10.10.0/24.
